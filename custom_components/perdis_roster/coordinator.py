@@ -20,11 +20,11 @@ import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Context, HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_track_point_in_time, async_track_time_change
-from homeassistant.helpers.script import Script
+from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -272,23 +272,23 @@ class PerdisCoordinator(DataUpdateCoordinator[PerdisData]):
         }
         action = self.option(CONF_NOTIFY_ACTION, None)
         if action:
-            self._run_notify_action(action, variables)
+            self.hass.async_create_task(self._async_run_notify_action(action, variables))
             return
         self._call_legacy_target(title, message, lines)
 
-    def _run_notify_action(self, action: Any, variables: dict[str, Any]) -> None:
+    async def _async_run_notify_action(self, action: Any, variables: dict[str, Any]) -> None:
         """Run the action built in the UI (a service call or a whole sequence) with the change data.
 
         The action can use `{{ title }}`, `{{ message }}`, `{{ changes }}` and `{{ person }}`.
         """
         sequence = action if isinstance(action, list) else [action]
         try:
-            sequence = cv.SCRIPT_SCHEMA(sequence)
-        except vol.Invalid as error:
+            sequence = await async_validate_actions_config(self.hass, cv.SCRIPT_SCHEMA(sequence))
+        except (vol.Invalid, HomeAssistantError) as error:
             _LOGGER.warning("PERDIS notify action is not valid: %s", error)
             return
         script = Script(self.hass, sequence, f"{DOMAIN} {self.config_entry.title}", DOMAIN)
-        self.hass.async_create_task(script.async_run(variables, Context()))
+        await script.async_run(variables, Context())
 
     def _call_legacy_target(self, title: str, message: str, lines: list[str]) -> None:
         """The older single-service option (e.g. notify.mobile_app_*), kept for existing setups."""
