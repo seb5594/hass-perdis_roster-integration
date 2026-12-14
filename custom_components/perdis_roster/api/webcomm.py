@@ -155,7 +155,21 @@ class WebCommClient(PortalClient):
         # scratch so the submitted form matches the session the server just opened.
         self._clear_portal_cookies()
         self._preseed_cookie_check()
-        start = await self._get(self.base_url)
+        try:
+            start = await self._get(self.base_url)
+        except PerdisConnectionError as error:
+            # Some web-firewall-fronted portals keep bouncing the cookie-check redirect even
+            # once the jar carries every cookie a signed-in client would have — aiohttp then
+            # hits its redirect cap and the server, after a while, answers 404. The first
+            # response has already set the WAF's session-affinity cookies, so hitting the
+            # bare login URL skips the whole chain and serves the form.
+            if "looped on" not in str(error) and "status=404" not in str(error):
+                raise
+            _LOGGER.debug("Cookie-check redirect would not settle (%s); trying bare /default.aspx",
+                          error)
+            parts = urlsplit(self.base_url)
+            bare = f"{parts.scheme}://{parts.netloc}{parts.path}default.aspx"
+            start = await self._get(bare)
         if not start.asks_for_password:  # still signed in from an earlier session
             self._remember_menu(start)
             return
