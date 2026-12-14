@@ -19,7 +19,7 @@
  * small and independent of the frontend version of Home Assistant.
  */
 
-const VERSION = "2026.12.14";
+const VERSION = "2026.12.14.1";
 const DOMAIN = "perdis_roster";
 
 // --- Optional extras -----------------------------------------------------------------------

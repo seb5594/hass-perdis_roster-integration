@@ -20,7 +20,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import logging
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
@@ -136,6 +136,12 @@ class WebCommClient(PortalClient):
     # --- Sign-in -----------------------------------------------------------------------------
 
     async def async_login(self) -> None:
+        # Stale session cookies make a web-firewall-fronted portal answer 404 to the login POST
+        # and the next GET starts a brand-new session that still carries the dead `WebComm-SID`
+        # and the WAF's `BNES_*` companions. Clearing the portal's cookies forces the server's
+        # cookie-check sequence (`AspxAutoDetectCookieSupport`, `TestingCookie`) to run from
+        # scratch so the submitted form matches the session the server just opened.
+        self._clear_portal_cookies()
         start = await self._get(self.base_url)
         if not start.asks_for_password:  # still signed in from an earlier session
             self._remember_menu(start)
@@ -156,6 +162,13 @@ class WebCommClient(PortalClient):
             raise PerdisAuthError(message or "The portal did not accept the user name or password")
         self._remember_menu(answer)
         _LOGGER.debug("Signed in to %s, menu pages: %s", self.base_url, self._pages)
+
+    def _clear_portal_cookies(self) -> None:
+        """Drop the portal's cookies from the shared jar: `WebComm-SID`, any `BNES_*` the WAF set."""
+        jar = self._session.cookie_jar
+        host = urlsplit(self.base_url).hostname
+        if host and hasattr(jar, "clear_domain"):
+            jar.clear_domain(host)
 
     def _remember_menu(self, page: _Page) -> None:
         self._signed_in = True

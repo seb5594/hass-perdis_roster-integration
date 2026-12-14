@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.14.1
+
+- 🔑 **Login no longer fails with stale cookies.** Portals fronted by a web application firewall
+  (Barracuda and friends) issue their own session cookies next to the ASP.NET `WebComm-SID`.
+  When one of those outlives the server session, the login POST comes back as `404 Not Found`,
+  and the next refresh — carrying the dead cookies — gets the login page back and the
+  integration reads that as a wrong password. The client now clears the portal's cookies on
+  every sign-in, so the server's cookie-check sequence (`AspxAutoDetectCookieSupport`,
+  `TestingCookie`) runs fresh and the submitted form matches the session it just opened.
+
 ## 2026.12.14
 
 - 🩺 **Clearer connection errors.** When the portal closes the TCP connection before answering,
