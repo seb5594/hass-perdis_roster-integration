@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026.12.14.2
+
+- 🪪 **Browser-like request headers for fronted portals.** A web application firewall (Barracuda
+  and similar) in front of a PERDIS portal can strip session cookies from clients whose
+  User-Agent gives away a bot, which lands the cookie-check redirect in a loop and stalls the
+  roster update. The WebComm client now presents a common browser User-Agent and matching
+  `Accept` and `Accept-Language` headers, so the firewall treats the integration like a tab
+  and the cookie sequence finishes as it does for a real browser.
+- 🧵 **Terser redirect-loop warning.** A redirect loop no longer dumps every intermediate
+  response into the log — the warning names the method, the URL and the one target the server
+  keeps pointing at.
+
 ## 2026.12.14.1
 
 - 🔑 **Login no longer fails with stale cookies.** Portals fronted by a web application firewall

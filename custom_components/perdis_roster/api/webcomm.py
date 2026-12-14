@@ -42,6 +42,17 @@ _LOGGER = logging.getLogger(__name__)
 
 MAX_ROSTER_PAGES = 4  # the current period plus up to three "next" pages (months or weeks)
 
+# A browser-like header set so web-application firewalls (Barracuda and friends) in front of a
+# PERDIS portal keep the session cookies — the ones ASP.NET sets to detect cookie support and
+# anti-forgery — in place. The default Home Assistant user agent announces a bot, which some
+# firewalls answer by stripping those cookies and looping the login on the cookie-check redirect.
+BROWSER_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+}
+
 # Words in menu links, per page kind, in German, English and Dutch.
 PAGE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "roster": (
@@ -394,8 +405,10 @@ class WebCommClient(PortalClient):
         return await self._request("POST", url, data=fields)
 
     async def _request(self, method: str, url: str, **kwargs) -> _Page:
+        headers = {**BROWSER_HEADERS, **kwargs.pop("headers", {})}
         try:
-            async with self._session.request(method, url, timeout=REQUEST_TIMEOUT, **kwargs) as response:
+            async with self._session.request(method, url, timeout=REQUEST_TIMEOUT,
+                                             headers=headers, **kwargs) as response:
                 if response.status >= 500:
                     raise PerdisConnectionError(f"{method} {url} answered HTTP {response.status}")
                 if response.status in (401, 403):
@@ -403,6 +416,11 @@ class WebCommClient(PortalClient):
                 response.raise_for_status()
                 html = await response.text(errors="replace")
                 return _Page(str(response.url), html, parse_html(html))
+        except aiohttp.TooManyRedirects as error:
+            # The repr dumps every intermediate response, which fills the log; the loop target
+            # is what matters for diagnosis.
+            target = error.history[-1].headers.get("Location", "<no Location header>") if error.history else "?"
+            raise PerdisConnectionError(f"{method} {url} looped on {target}") from error
         except aiohttp.ClientResponseError as error:
             # Status 0 means the server closed the connection before answering, so the bare
             # number alone says little; the exception's repr names what happened.
