@@ -7,7 +7,7 @@ locally: python .engine/.scripts/ha_matrix.py run 2026.9.4
 
 from datetime import date, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 from conftest import PASSWORD, USERNAME
@@ -458,31 +458,38 @@ async def test_german_servers_read_units_and_durations_in_german(hass, fake_webc
     await hass.config_entries.async_unload(entry_of(hass).entry_id)
 
 
-# Home Assistant's script helper schedules its shutdown watcher once an action ran; the test harness
-# would flag that timer as lingering, and it is expected here.
-@pytest.mark.parametrize("expected_lingering_timers", [True])
 async def test_the_change_action_receives_the_notification_text(hass, fake_webcomm):
     """The action built in the options UI gets exactly the title and message of the notification."""
     from custom_components.perdis_roster.models import ChangeKind, ScheduleChange
 
-    await add_account(hass, fake_webcomm)
-    await hass.async_block_till_done()
-    entry = entry_of(hass)
-    hass.config_entries.async_update_entry(entry, options={**entry.options, "notify_action": [
-        {"service": "test.capture", "data": {"title": "{{ title }}", "message": "{{ message }}"}}]})
-    await hass.async_block_till_done()
-    calls = async_mock_service(hass, "test", "capture")
+    # Home Assistant's script helper installs a Stop-event listener that schedules a 60 s watcher
+    # once the loop is shutting down. The watcher fires only well after the test has ended, so it
+    # lingers in the loop and the teardown fixture fails the test. Suppressing that scheduler for
+    # the Stop-event listener leaves no lingering handle behind. This is the same mechanism Home
+    # Assistant's own tests take care of with the `expected_lingering_timers` fixture, which is
+    # not present on older pytest-homeassistant-custom-component versions in the matrix.
+    with patch("homeassistant.helpers.script._schedule_stop_scripts_after_shutdown"):
+        await add_account(hass, fake_webcomm)
+        await hass.async_block_till_done()
+        entry = entry_of(hass)
+        hass.config_entries.async_update_entry(entry, options={**entry.options, "notify_action": [
+            {"service": "test.capture", "data": {"title": "{{ title }}", "message": "{{ message }}"}}]})
+        await hass.async_block_till_done()
+        calls = async_mock_service(hass, "test", "capture")
 
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    duty = coordinator.insights.duties[0]
-    change = ScheduleChange(duty.day, ChangeKind.TIMES, coordinator.data.snapshot.fetched_at, duty, duty)
-    coordinator._announce_changes([change])
-    await hass.async_block_till_done()
+        coordinator = hass.data[DOMAIN][entry.entry_id]
+        duty = coordinator.insights.duties[0]
+        change = ScheduleChange(duty.day, ChangeKind.TIMES, coordinator.data.snapshot.fetched_at, duty, duty)
+        coordinator._announce_changes([change])
+        await hass.async_block_till_done()
 
-    assert len(calls) == 1
-    assert calls[0].data["title"] == f"{entry.title}: Roster change"
-    assert calls[0].data["message"].startswith("- ") and "\n" in calls[0].data["message"]
-    await hass.config_entries.async_unload(entry.entry_id)
+        assert len(calls) == 1
+        assert calls[0].data["title"] == f"{entry.title}: Roster change"
+        assert calls[0].data["message"].startswith("- ") and "\n" in calls[0].data["message"]
+        await hass.config_entries.async_unload(entry.entry_id)
+        # Stop Home Assistant while the patch is active, so the script helper's Stop-event
+        # listener runs in this scope and the suppressed scheduler leaves no timer behind.
+        await hass.async_stop()
 
 
 async def test_a_saved_notification_service_is_offered_as_an_action(hass, fake_webcomm):
