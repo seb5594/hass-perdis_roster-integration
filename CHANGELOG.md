@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.14.5
+
+- 🪢 **Escape the cookie-check redirect loop.** On a web-firewall-fronted portal the login
+  page can keep bouncing between the same cookie-check URL even once the jar holds every
+  cookie the server set along the way — aiohttp hits its redirect cap and the server
+  eventually answers `404 Not Found` on the parametrised URL. The first response has already
+  put the firewall's session-affinity cookies in the jar, so the client now falls back to a
+  single request against the bare `/default.aspx` which serves the login form directly.
+
 ## 2026.12.14.4
 
 - 🍪 **Skip the ASP.NET cookie-check redirect on fronted portals.** When a web application
