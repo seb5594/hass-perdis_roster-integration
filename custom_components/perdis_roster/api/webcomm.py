@@ -20,7 +20,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import logging
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import aiohttp
 from yarl import URL
@@ -100,6 +100,11 @@ MAX_DETAIL_FETCHES = 16  # a hard ceiling on detail pages fetched per refresh
 # table, the portal simply has no per-shift breakdown: stop probing after this many such misses so
 # we do not fetch a detail page for every working day on every refresh.
 MAX_DETAIL_MISSES = 2
+# Query-string parameters ASP.NET adds only during the cookie-check redirect chain. A fronting
+# web-application firewall then answers the parametrised URL with 404 on a POST, so we always
+# strip them from the login form's action before sending the credentials.
+COOKIE_CHECK_PARAMS = frozenset({"TestingCookie", "AspxAutoDetectCookieSupport"})
+
 NEXT_PERIOD_SYMBOLS = (">", ">>", "»", "›", "→")
 NEXT_PERIOD_WORDS = ("vor", "weiter", "nächste", "naechste", "next", "volgende", "später")
 NEXT_PERIOD_TARGETS = ("next", "vor", "weiter", "nextmonth", "btnnext")
@@ -181,12 +186,14 @@ class WebCommClient(PortalClient):
         fields[form.password_field] = self._password
         if form.submit:
             fields[form.submit[0]] = form.submit[1]
-        # Post to the page's path without its cookie-check query (`TestingCookie=1`,
-        # `AspxAutoDetectCookieSupport=1`) when the form's action is empty: ASP.NET only uses
-        # that query during the redirect chain, and web-firewall-fronted deployments answer the
-        # parametrised URL with 404. The hidden `__VIEWSTATE` and `__EVENTVALIDATION` already
-        # carry the session state the server expects.
-        post_url = urljoin(start.url, form.action) if form.action else start.url.split("?", 1)[0]
+        # Strip the cookie-check query (`TestingCookie=1`, `AspxAutoDetectCookieSupport=1`) from
+        # the login POST: ASP.NET only uses it during the redirect chain, and web-firewall-fronted
+        # deployments answer the parametrised URL with 404. The hidden `__VIEWSTATE` and
+        # `__EVENTVALIDATION` already carry the session state the server expects. The query shows
+        # up both when the form action is empty (we post to the current URL) and when the server
+        # renders the action with the parameters still attached.
+        raw_post_url = urljoin(start.url, form.action) if form.action else start.url
+        post_url = _without_cookie_check_query(raw_post_url)
         answer = await self._post(post_url, fields)
         if answer.asks_for_password:
             message = _error_text(answer.document)
@@ -459,6 +466,21 @@ class WebCommClient(PortalClient):
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
         except (aiohttp.ClientError, TimeoutError) as error:
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
+
+
+def _without_cookie_check_query(url: str) -> str:
+    """Return `url` without the ASP.NET cookie-check parameters in its query string.
+
+    The query is split on ``&`` so that key-only parts (``?2026-12-01``, as WebComm's roster page
+    uses to carry a month) survive the round-trip — ``parse_qsl``/``urlencode`` would rewrite them
+    as ``key=`` and change where the request lands.
+    """
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    kept = [chunk for chunk in parts.query.split("&")
+            if chunk.split("=", 1)[0] not in COOKIE_CHECK_PARAMS]
+    return urlunsplit(parts._replace(query="&".join(kept)))
 
 
 def _days(start: date, end: date) -> list[date]:
