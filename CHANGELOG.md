@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.14.3
+
+- 🔑 **Login POST on a web-firewall-fronted portal no longer returns 404.** ASP.NET redirects
+  the first page view to `…/default.aspx?TestingCookie=1` to check that cookies work, but the
+  login form itself is meant to POST back to `…/default.aspx` — a WAF-fronted deployment
+  answers the parametrised URL with `404 Not Found`. When the HTML form has no explicit
+  `action`, the client now strips the cookie-check query from the page URL before posting, so
+  the submission lands on the real page.
+
 ## 2026.12.14.2
 
 - 🪪 **Browser-like request headers for fronted portals.** A web application firewall (Barracuda

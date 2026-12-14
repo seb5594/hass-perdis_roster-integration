@@ -165,7 +165,13 @@ class WebCommClient(PortalClient):
         fields[form.password_field] = self._password
         if form.submit:
             fields[form.submit[0]] = form.submit[1]
-        answer = await self._post(urljoin(start.url, form.action or start.url), fields)
+        # Post to the page's path without its cookie-check query (`TestingCookie=1`,
+        # `AspxAutoDetectCookieSupport=1`) when the form's action is empty: ASP.NET only uses
+        # that query during the redirect chain, and web-firewall-fronted deployments answer the
+        # parametrised URL with 404. The hidden `__VIEWSTATE` and `__EVENTVALIDATION` already
+        # carry the session state the server expects.
+        post_url = urljoin(start.url, form.action) if form.action else start.url.split("?", 1)[0]
+        answer = await self._post(post_url, fields)
         if answer.asks_for_password:
             message = _error_text(answer.document)
             if any(word in message.lower() for word in LOCKED_WORDS):
