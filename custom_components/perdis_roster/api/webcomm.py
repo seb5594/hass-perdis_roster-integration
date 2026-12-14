@@ -23,6 +23,7 @@ import logging
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
+from yarl import URL
 
 from ..models import Duty, DutyType, Snapshot
 from ..parsing.dutyswap import parse_duty_swaps, parse_swap_window
@@ -153,6 +154,7 @@ class WebCommClient(PortalClient):
         # cookie-check sequence (`AspxAutoDetectCookieSupport`, `TestingCookie`) to run from
         # scratch so the submitted form matches the session the server just opened.
         self._clear_portal_cookies()
+        self._preseed_cookie_check()
         start = await self._get(self.base_url)
         if not start.asks_for_password:  # still signed in from an earlier session
             self._remember_menu(start)
@@ -186,6 +188,16 @@ class WebCommClient(PortalClient):
         host = urlsplit(self.base_url).hostname
         if host and hasattr(jar, "clear_domain"):
             jar.clear_domain(host)
+
+    def _preseed_cookie_check(self) -> None:
+        """Stand in for ASP.NET's cookie-check redirect: a signed-in client brings these two
+        cookies back on every request, so planting them before the first GET skips the chain
+        that fronting firewalls sometimes trap in a loop by not honouring the fresh Set-Cookie.
+        """
+        parts = urlsplit(self.base_url)
+        base = f"{parts.scheme}://{parts.netloc}/"
+        cookies = {"AspxAutoDetectCookieSupport": "1", "testcookie": "1"}
+        self._session.cookie_jar.update_cookies(cookies, response_url=URL(base))
 
     def _remember_menu(self, page: _Page) -> None:
         self._signed_in = True

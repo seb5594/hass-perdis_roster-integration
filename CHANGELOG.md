@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026.12.14.4
+
+- 🍪 **Skip the ASP.NET cookie-check redirect on fronted portals.** When a web application
+  firewall sits in front of a PERDIS portal, the `AspxAutoDetectCookieSupport` cookie the
+  server sets in its first redirect sometimes does not make it back on the follow-up request —
+  the firewall seems to decide the client is not a browser and strips it, and the login then
+  loops on the cookie-check URL. The client now plants the two cookies a signed-in browser
+  carries anyway (`AspxAutoDetectCookieSupport=1`, `testcookie=1`) into its jar before the
+  first request, so the server sees them straight away and renders the login page without the
+  redirect chain.
+
 ## 2026.12.14.3
 
 - 🔑 **Login POST on a web-firewall-fronted portal no longer returns 404.** ASP.NET redirects
