@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.14
+
+- 🩺 **Clearer connection errors.** When the portal closes the TCP connection before answering,
+  the fallback warning no longer reads `HTTP 0` but names the actual aiohttp exception (for
+  example `ServerDisconnectedError`), so a transient disconnect, a TLS reset and a read timeout
+  are told apart in the log without flipping the integration to debug.
+- 🧪 Internal: the real-Home-Assistant test for the change action no longer leaves the script
+  helper's shutdown watcher behind, which keeps the Compatibility matrix green on every
+  pytest-homeassistant-custom-component version.
+
 ## 2026.12.03
 
 - 🧱 **One source of truth for the portal specs.** The HTML fixtures the parsers test against now
