@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.14.6
+
+- 🧹 **Login POST no longer inherits the cookie-check query.** The `.3` release stripped the
+  parametrised URL from the submission only when the rendered form carried no `action`, but
+  on some WAF-fronted portals the server renders the form's `action` with the cookie-check
+  parameters (`TestingCookie=1`, `AspxAutoDetectCookieSupport=1`) still attached, which the
+  previous build then preserved through `urljoin`. The client now removes those two
+  parameters from the final POST URL no matter whether they came from the page URL or the
+  form's `action`, so the credentials always land on the real login endpoint.
+
 ## 2026.12.14.5
 
 - 🪢 **Escape the cookie-check redirect loop.** On a web-firewall-fronted portal the login
