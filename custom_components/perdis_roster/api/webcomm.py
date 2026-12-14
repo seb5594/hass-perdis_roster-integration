@@ -391,7 +391,9 @@ class WebCommClient(PortalClient):
                 html = await response.text(errors="replace")
                 return _Page(str(response.url), html, parse_html(html))
         except aiohttp.ClientResponseError as error:
-            raise PerdisConnectionError(f"{method} {url} failed: HTTP {error.status}") from error
+            # Status 0 means the server closed the connection before answering, so the bare
+            # number alone says little; the exception's repr names what happened.
+            raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
         except (aiohttp.ClientError, TimeoutError) as error:
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
 
