@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026.12.16.5
+
+- 🧱 **Dodge the Barracuda WAF's request-signature block.** The debug body logged by `.4`
+  revealed what the portal's WAF had been doing all along: it was answering the login POST
+  with its own "The specified URL cannot be found" page (status 404, hidden by design — the
+  WAF prefers to look like a missing route than to announce itself). Chrome sends two
+  signals the WAF scores a request on: the absence of `zstd` in `Accept-Encoding`, and an
+  `Upgrade-Insecure-Requests: 1` header on every top-level navigation (an HTML form submit
+  counts). The request layer now matches both, and the login POST additionally carries the
+  `Cache-Control: max-age=0` Chrome sends on a form submission, so the WAF's rule stops
+  firing and the POST reaches the real login endpoint.
+- 🕵️ **Name the firewall when a block page comes back.** On an HTTP 404 that carries the
+  Barracuda markers the client now raises a plain "blocked by the portal's web application
+  firewall" error, so the HA notification points at the real cause instead of an imaginary
+  routing problem.
+
 ## 2026.12.16.4
 
 - 🔬 **Log the response body on error.** The WAF-fronted portal keeps refusing the login POST

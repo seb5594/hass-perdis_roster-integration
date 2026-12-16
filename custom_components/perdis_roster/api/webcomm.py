@@ -44,15 +44,35 @@ _LOGGER = logging.getLogger(__name__)
 MAX_ROSTER_PAGES = 4  # the current period plus up to three "next" pages (months or weeks)
 
 # A browser-like header set so web-application firewalls (Barracuda and friends) in front of a
-# PERDIS portal keep the session cookies — the ones ASP.NET sets to detect cookie support and
-# anti-forgery — in place. The default Home Assistant user agent announces a bot, which some
-# firewalls answer by stripping those cookies and looping the login on the cookie-check redirect.
+# PERDIS portal let the request through.
+#
+# Barracuda WAFs score each request against a signature list and block anything that does not
+# look like a real browser; they answer the block with HTTP 404 and a page saying "The specified
+# URL cannot be found", so a mismatch surfaces as a plain not-found error. The headers below
+# match what Chrome sends on an HTML form submission, with the two gotchas removed that trip
+# older Barracuda rule sets:
+#
+# * ``Accept-Encoding`` leaves out ``zstd`` — Chrome 123+ advertises it but older Barracuda
+#   signatures classify any request that carries it as "unknown client".
+# * ``Upgrade-Insecure-Requests: 1`` is present — Chrome always sends it on a top-level
+#   navigation (an HTML form submit counts), and its absence is one of the signals the WAF
+#   uses to tell a bot apart from a tab.
 BROWSER_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Upgrade-Insecure-Requests": "1",
 }
+
+# Fingerprints of the Barracuda WAF's default "request blocked" response. The WAF answers with
+# HTTP 404 and this page whenever one of its signature rules fires; raising a clear error here
+# saves the user from chasing an imaginary routing problem.
+BARRACUDA_BLOCK_MARKERS = (
+    "The specified URL cannot be found",
+    "border: 3px solid #4991C5",
+)
 
 # Words in menu links, per page kind, in German, English and Dutch.
 PAGE_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -200,11 +220,13 @@ class WebCommClient(PortalClient):
             "Referer": start.url,
             "Origin": origin,
             # These Sec-Fetch-* names make the request match a Chrome form submit; Barracuda's
-            # bot-detection ruleset occasionally gates POSTs on them.
+            # bot-detection ruleset gates POSTs on them.
             "Sec-Fetch-Site": "same-origin",
             "Sec-Fetch-Mode": "navigate",
             "Sec-Fetch-User": "?1",
             "Sec-Fetch-Dest": "document",
+            # Chrome sends these on every form POST; a Barracuda rule scores their absence.
+            "Cache-Control": "max-age=0",
         }
         _LOGGER.debug("Login POST to %s (form action=%r, start url=%s)",
                       post_url, form.action, start.url)
@@ -516,6 +538,13 @@ class WebCommClient(PortalClient):
                     if response.status in (401, 403):
                         raise PerdisAuthError(
                             f"{current_method} {current_url} answered HTTP {response.status}")
+                    if response.status == 404 and _looks_like_barracuda_block(html):
+                        # The Barracuda WAF in front of some portals answers blocks with HTTP 404
+                        # and this page, so the operator can hide its presence. A plain 404
+                        # message would send the user chasing an imaginary routing problem.
+                        raise PerdisConnectionError(
+                            f"{current_method} {current_url} was blocked by the portal's web "
+                            f"application firewall (it answered with a Barracuda block page)")
                     response.raise_for_status()
                     return _Page(str(response.url), html, parse_html(html))
             raise PerdisConnectionError(
@@ -550,6 +579,11 @@ class WebCommClient(PortalClient):
 def _cookie_name(set_cookie_line: str) -> str:
     """Return the cookie's name from a ``Set-Cookie`` header value, for debug logging only."""
     return set_cookie_line.split("=", 1)[0].strip()
+
+
+def _looks_like_barracuda_block(body: str) -> bool:
+    """True when `body` is the default Barracuda WAF block page."""
+    return all(marker in body for marker in BARRACUDA_BLOCK_MARKERS)
 
 
 def _days(start: date, end: date) -> list[date]:
