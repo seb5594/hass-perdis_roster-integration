@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.16.8
+
+- 🧹 **Trim the diagnostic log noise.** With the cookie-check loop solved, the hop-by-hop
+  `Set-Cookie`/`Location` trace and the HTTP ≥ 400 response-body preview that helped pin
+  down the Barracuda WAF behaviour are no longer earning their keep in the debug log. The
+  request layer logs only what still matters: optional-page misses, session renewals and
+  the fall-back onto `/default.aspx` when a redirect would not settle.
+
 ## 2026.12.16.7
 
 - 🍪 **Own the `Cookie` header on every WebComm request.** The `.6` log pinpointed the real
