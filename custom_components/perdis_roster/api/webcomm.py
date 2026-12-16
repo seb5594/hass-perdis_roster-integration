@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from http.cookies import SimpleCookie
 import logging
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
@@ -100,11 +100,6 @@ MAX_DETAIL_FETCHES = 16  # a hard ceiling on detail pages fetched per refresh
 # table, the portal simply has no per-shift breakdown: stop probing after this many such misses so
 # we do not fetch a detail page for every working day on every refresh.
 MAX_DETAIL_MISSES = 2
-# Query-string parameters ASP.NET adds only during the cookie-check redirect chain. A fronting
-# web-application firewall then answers the parametrised URL with 404 on a POST, so we always
-# strip them from the login form's action before sending the credentials.
-COOKIE_CHECK_PARAMS = frozenset({"TestingCookie", "AspxAutoDetectCookieSupport"})
-
 NEXT_PERIOD_SYMBOLS = (">", ">>", "»", "›", "→")
 NEXT_PERIOD_WORDS = ("vor", "weiter", "nächste", "naechste", "next", "volgende", "später")
 NEXT_PERIOD_TARGETS = ("next", "vor", "weiter", "nextmonth", "btnnext")
@@ -193,29 +188,27 @@ class WebCommClient(PortalClient):
         fields[form.password_field] = self._password
         if form.submit:
             fields[form.submit[0]] = form.submit[1]
-        # Strip the cookie-check query (`TestingCookie=1`, `AspxAutoDetectCookieSupport=1`) from
-        # the login POST: ASP.NET only uses it during the redirect chain, and web-firewall-fronted
-        # deployments answer the parametrised URL with 404. The hidden `__VIEWSTATE` and
-        # `__EVENTVALIDATION` already carry the session state the server expects. The query shows
-        # up both when the form action is empty (we post to the current URL) and when the server
-        # renders the action with the parameters still attached.
-        raw_post_url = urljoin(start.url, form.action) if form.action else start.url
-        post_url = _without_cookie_check_query(raw_post_url)
+        # Post to the exact URL the rendered form action points at — ASP.NET's login handler
+        # only picks up the credentials when the cookie-check query (`TestingCookie=1`) is still
+        # present. The hidden `__VIEWSTATE` and `__EVENTVALIDATION` already carry the server's
+        # session state. Also attach the `Referer` and `Origin` headers a real browser would
+        # send on the form submission: a Barracuda WAF in front of the portal treats the POST
+        # as a cross-site request without them and answers 404 on the parametrised URL.
+        post_url = urljoin(start.url, form.action) if form.action else start.url
+        origin = f"{urlsplit(start.url).scheme}://{urlsplit(start.url).netloc}"
+        post_headers = {
+            "Referer": start.url,
+            "Origin": origin,
+            # These Sec-Fetch-* names make the request match a Chrome form submit; Barracuda's
+            # bot-detection ruleset occasionally gates POSTs on them.
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-User": "?1",
+            "Sec-Fetch-Dest": "document",
+        }
         _LOGGER.debug("Login POST to %s (form action=%r, start url=%s)",
                       post_url, form.action, start.url)
-        try:
-            answer = await self._post(post_url, fields)
-        except PerdisConnectionError as error:
-            # When the fallback GET on bare /default.aspx served the login form, the rendered
-            # form action is empty and the POST lands on bare /default.aspx too — a URL some
-            # WAF-fronted deployments only accept inside the cookie-check redirect chain and
-            # answer with 404 otherwise. Re-posting to the application root (`…/WebComm/`),
-            # which is where the browser would have come from, gives the server the context it
-            # expects without reopening the redirect loop.
-            if "status=404" not in str(error) or post_url.rstrip("/") == self.base_url.rstrip("/"):
-                raise
-            _LOGGER.debug("Login POST on %s returned 404; retrying on %s", post_url, self.base_url)
-            answer = await self._post(self.base_url, fields)
+        answer = await self._post(post_url, fields, headers=post_headers)
         if answer.asks_for_password:
             message = _error_text(answer.document)
             if any(word in message.lower() for word in LOCKED_WORDS):
@@ -452,8 +445,9 @@ class WebCommClient(PortalClient):
     async def _get(self, url: str) -> _Page:
         return await self._request("GET", url)
 
-    async def _post(self, url: str, fields: dict[str, str]) -> _Page:
-        return await self._request("POST", url, data=fields)
+    async def _post(self, url: str, fields: dict[str, str],
+                    headers: dict[str, str] | None = None) -> _Page:
+        return await self._request("POST", url, data=fields, headers=headers or {})
 
     async def _request(self, method: str, url: str, **kwargs) -> _Page:
         """Send a request and follow redirects by hand with a private cookie store.
@@ -550,21 +544,6 @@ class WebCommClient(PortalClient):
 def _cookie_name(set_cookie_line: str) -> str:
     """Return the cookie's name from a ``Set-Cookie`` header value, for debug logging only."""
     return set_cookie_line.split("=", 1)[0].strip()
-
-
-def _without_cookie_check_query(url: str) -> str:
-    """Return `url` without the ASP.NET cookie-check parameters in its query string.
-
-    The query is split on ``&`` so that key-only parts (``?2026-12-01``, as WebComm's roster page
-    uses to carry a month) survive the round-trip — ``parse_qsl``/``urlencode`` would rewrite them
-    as ``key=`` and change where the request lands.
-    """
-    parts = urlsplit(url)
-    if not parts.query:
-        return url
-    kept = [chunk for chunk in parts.query.split("&")
-            if chunk.split("=", 1)[0] not in COOKIE_CHECK_PARAMS]
-    return urlunsplit(parts._replace(query="&".join(kept)))
 
 
 def _days(start: date, end: date) -> list[date]:
