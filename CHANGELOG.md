@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.12.16.3
+
+- 🛂 **Browser-like `Referer` and `Origin` on the login POST.** The debug log from `.2` showed
+  that the cookie-check sequence completes cleanly — the session cookies arrive, the login
+  form loads at `…/default.aspx?TestingCookie=1` with HTTP 200 — but the submission then
+  answers `404 Not Found` whether the client sends the credentials to the parametrised URL
+  or to the stripped one. A Barracuda WAF in front of the portal treats a POST without a
+  matching `Referer` and `Origin` as a cross-site request and rejects it. The client now
+  attaches both headers (plus the `Sec-Fetch-*` names a Chrome form submit carries) and
+  posts to the exact URL the rendered form action points at.
+- 🗑️ **Retry-on-404 to the application root removed.** That retry (added in `2026.12.16`)
+  only kept producing a second redirect chain that served a fresh login form, which then
+  surfaced as a misleading "wrong user name or password" error. With the `Referer` fix in
+  place the first POST already reaches the real login endpoint.
+
 ## 2026.12.16.2
 
 - 🍪 **Private cookie store for the sign-in chain.** The shared Home Assistant cookie jar can
