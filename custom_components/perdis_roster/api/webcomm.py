@@ -234,8 +234,6 @@ class WebCommClient(PortalClient):
             # Chrome sends these on every form POST; a Barracuda rule scores their absence.
             "Cache-Control": "max-age=0",
         }
-        _LOGGER.debug("Login POST to %s (form action=%r, start url=%s)",
-                      post_url, form.action, start.url)
         answer = await self._post(post_url, fields, headers=post_headers)
         if answer.asks_for_password:
             message = _error_text(answer.document)
@@ -493,8 +491,7 @@ class WebCommClient(PortalClient):
 
         The request layer therefore builds the ``Cookie`` header itself from the private
         store and clears the shared jar for this host after every hop so aiohttp cannot
-        inject a second, quoted copy. Each hop is logged (URL, status, Set-Cookie names,
-        Location, stored cookies) so a lingering cookie problem can be pinpointed quickly.
+        inject a second, quoted copy.
         """
         headers = {**BROWSER_HEADERS, **kwargs.pop("headers", {})}
         # Strip options meant for aiohttp's own redirect follower; we do that work ourselves.
@@ -519,16 +516,8 @@ class WebCommClient(PortalClient):
                     # own the cookie header, so the shared jar must stay empty for this host.
                     if host and hasattr(jar, "clear_domain"):
                         jar.clear_domain(host)
-                    set_cookies = response.headers.getall("Set-Cookie", [])
-                    for raw in set_cookies:
+                    for raw in response.headers.getall("Set-Cookie", []):
                         self._merge_set_cookie(raw)
-                    if _LOGGER.isEnabledFor(logging.DEBUG):
-                        _LOGGER.debug(
-                            "Hop %d: %s %s -> %d, Set-Cookie x%d (%s), Location=%s, store=%s",
-                            hop, current_method, current_url, response.status, len(set_cookies),
-                            [_cookie_name(line) for line in set_cookies],
-                            response.headers.get("Location"), sorted(self._portal_cookies),
-                        )
                     if response.status in (301, 302, 303, 307, 308):
                         location = response.headers.get("Location")
                         if not location:
@@ -546,12 +535,6 @@ class WebCommClient(PortalClient):
                         current_url = next_url
                         continue
                     html = await response.text(errors="replace")
-                    if response.status >= 400:
-                        # Log the body so a WAF or ASP.NET error page explaining the
-                        # refusal (session lost, request path, CSRF) shows up in the debug log.
-                        preview = " ".join(html.split())[:500]
-                        _LOGGER.debug("Error body from %s %s (HTTP %d): %s",
-                                      current_method, current_url, response.status, preview)
                     if response.status >= 500:
                         raise PerdisConnectionError(
                             f"{current_method} {current_url} answered HTTP {response.status}")
@@ -607,11 +590,6 @@ class WebCommClient(PortalClient):
                 self._portal_cookies[name] = morsel.value
             else:
                 self._portal_cookies.pop(name, None)
-
-
-def _cookie_name(set_cookie_line: str) -> str:
-    """Return the cookie's name from a ``Set-Cookie`` header value, for debug logging only."""
-    return set_cookie_line.split("=", 1)[0].strip()
 
 
 def _looks_like_barracuda_block(body: str) -> bool:
