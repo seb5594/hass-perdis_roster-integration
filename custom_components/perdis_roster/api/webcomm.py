@@ -23,7 +23,6 @@ import logging
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import aiohttp
-from yarl import URL
 
 from ..models import Duty, DutyType, Snapshot
 from ..parsing.dutyswap import parse_duty_swaps, parse_swap_window
@@ -153,21 +152,20 @@ class WebCommClient(PortalClient):
     # --- Sign-in -----------------------------------------------------------------------------
 
     async def async_login(self) -> None:
-        # Stale session cookies make a web-firewall-fronted portal answer 404 to the login POST
-        # and the next GET starts a brand-new session that still carries the dead `WebComm-SID`
-        # and the WAF's `BNES_*` companions. Clearing the portal's cookies forces the server's
-        # cookie-check sequence (`AspxAutoDetectCookieSupport`, `TestingCookie`) to run from
-        # scratch so the submitted form matches the session the server just opened.
+        # Clear any stale session cookies from a previous sign-in so the server's cookie-check
+        # sequence (`AspxAutoDetectCookieSupport`, `TestingCookie`) runs from scratch and the
+        # submitted form matches the session the server just opened. Do NOT preseed those
+        # cookies ourselves: on Barracuda-fronted portals the WAF rejects any value it did not
+        # encrypt itself (no matching `BNES_*` companion) and bounces the client back onto the
+        # same cookie-check redirect, which traps the server in a one-URL redirect loop.
         self._clear_portal_cookies()
-        self._preseed_cookie_check()
         try:
             start = await self._get(self.base_url)
         except PerdisConnectionError as error:
-            # Some web-firewall-fronted portals keep bouncing the cookie-check redirect even
-            # once the jar carries every cookie a signed-in client would have — aiohttp then
-            # hits its redirect cap and the server, after a while, answers 404. The first
-            # response has already set the WAF's session-affinity cookies, so hitting the
-            # bare login URL skips the whole chain and serves the form.
+            # When the first GET did not escape the cookie-check redirect — either because
+            # aiohttp hit its redirect cap on a legitimately long chain or because the server
+            # kept bouncing on the same URL — try the bare login page directly. The earlier
+            # redirects have already seeded the WAF's `BNES_*` session cookies into the jar.
             if "looped on" not in str(error) and "status=404" not in str(error):
                 raise
             _LOGGER.debug("Cookie-check redirect would not settle (%s); trying bare /default.aspx",
@@ -223,16 +221,6 @@ class WebCommClient(PortalClient):
         host = urlsplit(self.base_url).hostname
         if host and hasattr(jar, "clear_domain"):
             jar.clear_domain(host)
-
-    def _preseed_cookie_check(self) -> None:
-        """Stand in for ASP.NET's cookie-check redirect: a signed-in client brings these two
-        cookies back on every request, so planting them before the first GET skips the chain
-        that fronting firewalls sometimes trap in a loop by not honouring the fresh Set-Cookie.
-        """
-        parts = urlsplit(self.base_url)
-        base = f"{parts.scheme}://{parts.netloc}/"
-        cookies = {"AspxAutoDetectCookieSupport": "1", "testcookie": "1"}
-        self._session.cookie_jar.update_cookies(cookies, response_url=URL(base))
 
     def _remember_menu(self, page: _Page) -> None:
         self._signed_in = True
@@ -459,6 +447,11 @@ class WebCommClient(PortalClient):
 
     async def _request(self, method: str, url: str, **kwargs) -> _Page:
         headers = {**BROWSER_HEADERS, **kwargs.pop("headers", {})}
+        # aiohttp's default redirect cap is 10. A WebComm sign-in behind a fronting firewall can
+        # legitimately need more hops — the cookie-check redirect, the WAF's own session
+        # handshake and ASP.NET's post-login navigation stack up — so give it enough headroom to
+        # finish on portals that would otherwise trip the cap partway through.
+        kwargs.setdefault("max_redirects", 30)
         try:
             async with self._session.request(method, url, timeout=REQUEST_TIMEOUT,
                                              headers=headers, **kwargs) as response:
