@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026.12.16
+
+- 🎯 **Retry the login POST on the application root when the leaf URL returns 404.** When the
+  bare-`/default.aspx` fallback (added in `2026.12.14.5`) serves the login form, the rendered
+  form action is empty — so the POST lands on the same bare URL, which some WAF-fronted
+  deployments only accept inside the cookie-check redirect chain and otherwise answer with
+  `404 Not Found`. The client now retries the submission once against the portal root
+  (`…/WebComm/`), which is where the browser would have come from, so the server sees it as
+  a normal post-redirect login.
+- 🔎 **Log the login POST target.** The debug log now names the URL the client is about to
+  post to and the form's rendered `action`, which makes it easy to tell at a glance whether
+  the leaf URL or the cookie-check query is responsible for a login-time 404.
+
 ## 2026.12.14.6
 
 - 🧹 **Login POST no longer inherits the cookie-check query.** The `.3` release stripped the
