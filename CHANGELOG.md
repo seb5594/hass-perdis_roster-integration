@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.16.6
+
+- 🪪 **Chrome client-hint headers for the WAF signature check.** The `.5` log confirmed the
+  GET flow was clear but the login POST still tripped the Barracuda block page: Chrome
+  sends `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform` on every top-level
+  navigation, and a Barracuda signature scores their absence as "not a browser". The base
+  header set now carries the client hints that match a Chrome 131 on Windows, so the WAF's
+  "looks like a tab" check passes.
+
 ## 2026.12.16.5
 
 - 🧱 **Dodge the Barracuda WAF's request-signature block.** The debug body logged by `.4`
