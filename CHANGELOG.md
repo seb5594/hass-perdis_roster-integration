@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.12.16.1
+
+- 🔁 **Let the server run the cookie-check sequence on its own.** The `2026.12.14.4` preseed
+  planted `AspxAutoDetectCookieSupport=1` and `testcookie=1` into the shared jar before the
+  first GET, on the assumption that a fronting WAF would accept them as "already seen". A
+  Barracuda-fronted portal refuses any value it did not encrypt itself (no matching `BNES_*`
+  companion) and bounces the client back onto the same cookie-check redirect, which traps
+  the server in a one-URL redirect loop — both for the normal start URL and for the
+  `/default.aspx` fallback. Dropping the preseed lets the WAF open a clean session and the
+  server completes its cookie check as it would for a real browser.
+- 🧭 **Raise the redirect cap to 30.** A fronted login can legitimately take more than
+  aiohttp's default ten hops — the cookie-check redirect, the WAF's own session handshake
+  and ASP.NET's post-login navigation stack up — so the request layer now accepts enough
+  hops for every portal seen so far to finish signing in.
+
 ## 2026.12.16
 
 - 🎯 **Retry the login POST on the application root when the leaf URL returns 404.** When the
