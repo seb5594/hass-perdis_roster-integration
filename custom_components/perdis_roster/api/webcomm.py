@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from http.cookies import SimpleCookie
 import logging
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -144,6 +145,12 @@ class WebCommClient(PortalClient):
         self._menu_html = ""
         self._signed_in = False
         self._lock = asyncio.Lock()
+        # A private cookie store that survives the shared Home Assistant jar's quirks: some
+        # `Set-Cookie` values a fronting firewall emits (no `Path`, no `Domain`, different
+        # casing) are dropped by aiohttp's safe cookie jar, and the server then loops on its
+        # cookie-check redirect because the cookie it just set never comes back. Every
+        # `Set-Cookie` the portal returns lands in here and is sent back on the next request.
+        self._portal_cookies: dict[str, str] = {}
 
     @property
     def discovered_pages(self) -> dict[str, str]:
@@ -166,7 +173,9 @@ class WebCommClient(PortalClient):
             # aiohttp hit its redirect cap on a legitimately long chain or because the server
             # kept bouncing on the same URL — try the bare login page directly. The earlier
             # redirects have already seeded the WAF's `BNES_*` session cookies into the jar.
-            if "looped on" not in str(error) and "status=404" not in str(error):
+            message = str(error)
+            if ("looped on" not in message and "redirected to itself" not in message
+                    and "status=404" not in message):
                 raise
             _LOGGER.debug("Cookie-check redirect would not settle (%s); trying bare /default.aspx",
                           error)
@@ -216,7 +225,8 @@ class WebCommClient(PortalClient):
         _LOGGER.debug("Signed in to %s, menu pages: %s", self.base_url, self._pages)
 
     def _clear_portal_cookies(self) -> None:
-        """Drop the portal's cookies from the shared jar: `WebComm-SID`, any `BNES_*` the WAF set."""
+        """Drop every portal cookie from both stores so the next sign-in starts from scratch."""
+        self._portal_cookies.clear()
         jar = self._session.cookie_jar
         host = urlsplit(self.base_url).hostname
         if host and hasattr(jar, "clear_domain"):
@@ -446,33 +456,100 @@ class WebCommClient(PortalClient):
         return await self._request("POST", url, data=fields)
 
     async def _request(self, method: str, url: str, **kwargs) -> _Page:
+        """Send a request and follow redirects by hand with a private cookie store.
+
+        aiohttp's own redirect follower stores cookies in the session's shared jar. On a
+        WebComm portal behind a Barracuda WAF that has been unreliable: the server sets
+        `AspxAutoDetectCookieSupport` and the WAF's `BNES_*` companions, expects them back on
+        the next hop, and the shared Home Assistant jar sometimes drops one of them between
+        hops — the server then keeps redirecting onto the same cookie-check URL forever.
+        Parsing `Set-Cookie` into a client-local dict and sending it back explicitly removes
+        that risk, and logging each hop (URL, status, Set-Cookie names, Location, stored
+        cookies) shows exactly where a cookie goes missing when a login still misbehaves.
+        """
         headers = {**BROWSER_HEADERS, **kwargs.pop("headers", {})}
-        # aiohttp's default redirect cap is 10. A WebComm sign-in behind a fronting firewall can
-        # legitimately need more hops — the cookie-check redirect, the WAF's own session
-        # handshake and ASP.NET's post-login navigation stack up — so give it enough headroom to
-        # finish on portals that would otherwise trip the cap partway through.
-        kwargs.setdefault("max_redirects", 30)
+        # Strip options meant for aiohttp's own redirect follower; we do that work ourselves.
+        kwargs.pop("max_redirects", None)
+        kwargs.pop("allow_redirects", None)
+        data = kwargs.pop("data", None)
+        current_method = method
+        current_url = url
+        current_data = data
+        max_hops = 30
         try:
-            async with self._session.request(method, url, timeout=REQUEST_TIMEOUT,
-                                             headers=headers, **kwargs) as response:
-                if response.status >= 500:
-                    raise PerdisConnectionError(f"{method} {url} answered HTTP {response.status}")
-                if response.status in (401, 403):
-                    raise PerdisAuthError(f"{method} {url} answered HTTP {response.status}")
-                response.raise_for_status()
-                html = await response.text(errors="replace")
-                return _Page(str(response.url), html, parse_html(html))
-        except aiohttp.TooManyRedirects as error:
-            # The repr dumps every intermediate response, which fills the log; the loop target
-            # is what matters for diagnosis.
-            target = error.history[-1].headers.get("Location", "<no Location header>") if error.history else "?"
-            raise PerdisConnectionError(f"{method} {url} looped on {target}") from error
+            for hop in range(max_hops):
+                async with self._session.request(
+                    current_method, current_url, timeout=REQUEST_TIMEOUT,
+                    headers=headers, data=current_data, cookies=dict(self._portal_cookies),
+                    allow_redirects=False, **kwargs,
+                ) as response:
+                    set_cookies = response.headers.getall("Set-Cookie", [])
+                    for raw in set_cookies:
+                        self._merge_set_cookie(raw)
+                    if _LOGGER.isEnabledFor(logging.DEBUG):
+                        _LOGGER.debug(
+                            "Hop %d: %s %s -> %d, Set-Cookie x%d (%s), Location=%s, store=%s",
+                            hop, current_method, current_url, response.status, len(set_cookies),
+                            [_cookie_name(line) for line in set_cookies],
+                            response.headers.get("Location"), sorted(self._portal_cookies),
+                        )
+                    if response.status in (301, 302, 303, 307, 308):
+                        location = response.headers.get("Location")
+                        if not location:
+                            raise PerdisConnectionError(
+                                f"{current_method} {current_url} redirected without a Location header")
+                        next_url = urljoin(str(response.url), location)
+                        if next_url == current_url:
+                            raise PerdisConnectionError(
+                                f"{current_method} {current_url} redirected to itself at hop {hop}")
+                        # 303 always, 301/302 after a POST turn into a GET without the original body.
+                        if response.status == 303 or (response.status in (301, 302)
+                                                     and current_method == "POST"):
+                            current_method = "GET"
+                            current_data = None
+                        current_url = next_url
+                        continue
+                    if response.status >= 500:
+                        raise PerdisConnectionError(
+                            f"{current_method} {current_url} answered HTTP {response.status}")
+                    if response.status in (401, 403):
+                        raise PerdisAuthError(
+                            f"{current_method} {current_url} answered HTTP {response.status}")
+                    response.raise_for_status()
+                    html = await response.text(errors="replace")
+                    return _Page(str(response.url), html, parse_html(html))
+            raise PerdisConnectionError(
+                f"{method} {url} looped on {current_url} after {max_hops} redirects")
         except aiohttp.ClientResponseError as error:
             # Status 0 means the server closed the connection before answering, so the bare
             # number alone says little; the exception's repr names what happened.
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
         except (aiohttp.ClientError, TimeoutError) as error:
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
+
+    def _merge_set_cookie(self, raw: str) -> None:
+        """Parse one ``Set-Cookie`` header value into the client-local store.
+
+        An empty value — the usual deletion marker — removes the cookie. Everything else is
+        kept as-is; the store ignores every attribute (``Path``, ``Domain``, ``Secure``, …)
+        because this client only talks to one host and the server's own redirect chain picks
+        the right path for each hop.
+        """
+        try:
+            parsed = SimpleCookie()
+            parsed.load(raw)
+        except Exception:
+            return  # malformed Set-Cookie value — nothing to merge
+        for name, morsel in parsed.items():
+            if morsel.value:
+                self._portal_cookies[name] = morsel.value
+            else:
+                self._portal_cookies.pop(name, None)
+
+
+def _cookie_name(set_cookie_line: str) -> str:
+    """Return the cookie's name from a ``Set-Cookie`` header value, for debug logging only."""
+    return set_cookie_line.split("=", 1)[0].strip()
 
 
 def _without_cookie_check_query(url: str) -> str:

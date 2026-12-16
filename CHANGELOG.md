@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.12.16.2
+
+- 🍪 **Private cookie store for the sign-in chain.** The shared Home Assistant cookie jar can
+  drop a cookie between redirects when its `Set-Cookie` attributes do not meet the jar's
+  stricter validation rules — on a Barracuda-fronted portal the server then loops on the
+  same cookie-check URL because the cookie it just set never comes back. The WebComm client
+  now keeps its own cookie dict: every `Set-Cookie` the portal returns lands in there and
+  is sent back on the next request, so the cookie-check sequence completes even when the
+  shared jar would otherwise lose a value along the way.
+- 🪜 **Hand-rolled redirect follow with per-hop debug logs.** The request layer no longer
+  relies on aiohttp's own redirect follower, so the debug log now lists every hop with its
+  URL, status, `Set-Cookie` names, `Location` and the names of the cookies currently in the
+  store. A redirect that would point at the same URL again is detected straight away
+  instead of filling the retry cap.
+
 ## 2026.12.16.1
 
 - 🔁 **Let the server run the cookie-check sequence on its own.** The `2026.12.14.4` preseed
