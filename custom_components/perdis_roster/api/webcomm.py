@@ -503,6 +503,13 @@ class WebCommClient(PortalClient):
                             current_data = None
                         current_url = next_url
                         continue
+                    html = await response.text(errors="replace")
+                    if response.status >= 400:
+                        # Log the body so a WAF or ASP.NET error page explaining the
+                        # refusal (session lost, request path, CSRF) shows up in the debug log.
+                        preview = " ".join(html.split())[:500]
+                        _LOGGER.debug("Error body from %s %s (HTTP %d): %s",
+                                      current_method, current_url, response.status, preview)
                     if response.status >= 500:
                         raise PerdisConnectionError(
                             f"{current_method} {current_url} answered HTTP {response.status}")
@@ -510,7 +517,6 @@ class WebCommClient(PortalClient):
                         raise PerdisAuthError(
                             f"{current_method} {current_url} answered HTTP {response.status}")
                     response.raise_for_status()
-                    html = await response.text(errors="replace")
                     return _Page(str(response.url), html, parse_html(html))
             raise PerdisConnectionError(
                 f"{method} {url} looped on {current_url} after {max_hops} redirects")
