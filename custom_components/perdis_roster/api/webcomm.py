@@ -194,7 +194,21 @@ class WebCommClient(PortalClient):
         # renders the action with the parameters still attached.
         raw_post_url = urljoin(start.url, form.action) if form.action else start.url
         post_url = _without_cookie_check_query(raw_post_url)
-        answer = await self._post(post_url, fields)
+        _LOGGER.debug("Login POST to %s (form action=%r, start url=%s)",
+                      post_url, form.action, start.url)
+        try:
+            answer = await self._post(post_url, fields)
+        except PerdisConnectionError as error:
+            # When the fallback GET on bare /default.aspx served the login form, the rendered
+            # form action is empty and the POST lands on bare /default.aspx too — a URL some
+            # WAF-fronted deployments only accept inside the cookie-check redirect chain and
+            # answer with 404 otherwise. Re-posting to the application root (`…/WebComm/`),
+            # which is where the browser would have come from, gives the server the context it
+            # expects without reopening the redirect loop.
+            if "status=404" not in str(error) or post_url.rstrip("/") == self.base_url.rstrip("/"):
+                raise
+            _LOGGER.debug("Login POST on %s returned 404; retrying on %s", post_url, self.base_url)
+            answer = await self._post(self.base_url, fields)
         if answer.asks_for_password:
             message = _error_text(answer.document)
             if any(word in message.lower() for word in LOCKED_WORDS):
