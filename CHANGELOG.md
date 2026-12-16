@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026.12.16.7
+
+- 🍪 **Own the `Cookie` header on every WebComm request.** The `.6` log pinpointed the real
+  loop cause: the server kept setting `AspxAutoDetectCookieSupport=1` and its WAF companion
+  `BNES_AspxAutoDetectCookieSupport=…` and immediately redirected back to the same
+  cookie-check URL because the next hop never carried the cookies the server had just set.
+  aiohttp's `cookies=` parameter double-quotes any value that contains a `=`, so the
+  raw-Base64 `BNES_*` value reached ASP.NET wrapped in `"…"` and ASP.NET read
+  `AspxAutoDetectCookieSupport` as something other than the literal `1` it checks for. The
+  request layer now builds the `Cookie` header itself from the private store and clears
+  the shared Home Assistant cookie jar for the portal host after every hop, so aiohttp
+  cannot slip a second, quoted copy in. Verbatim cookie values settle the cookie-check
+  redirect on the first try the way a real browser does.
+
 ## 2026.12.16.6
 
 - 🪪 **Chrome client-hint headers for the WAF signature check.** The `.5` log confirmed the

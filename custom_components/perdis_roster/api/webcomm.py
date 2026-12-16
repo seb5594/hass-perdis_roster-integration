@@ -480,14 +480,21 @@ class WebCommClient(PortalClient):
     async def _request(self, method: str, url: str, **kwargs) -> _Page:
         """Send a request and follow redirects by hand with a private cookie store.
 
-        aiohttp's own redirect follower stores cookies in the session's shared jar. On a
-        WebComm portal behind a Barracuda WAF that has been unreliable: the server sets
-        `AspxAutoDetectCookieSupport` and the WAF's `BNES_*` companions, expects them back on
-        the next hop, and the shared Home Assistant jar sometimes drops one of them between
-        hops — the server then keeps redirecting onto the same cookie-check URL forever.
-        Parsing `Set-Cookie` into a client-local dict and sending it back explicitly removes
-        that risk, and logging each hop (URL, status, Set-Cookie names, Location, stored
-        cookies) shows exactly where a cookie goes missing when a login still misbehaves.
+        aiohttp's own redirect follower stores cookies in the session's shared jar and, on
+        top of that, re-encodes any cookie passed through the ``cookies=`` parameter: it
+        wraps values that contain reserved characters (``=``, ``/``, ``+``) in double quotes,
+        which breaks the Barracuda WAF's ``BNES_*`` session cookies because they are raw
+        Base64 and the quotes become part of the server-side value. On a WebComm portal in
+        front of that WAF, this surfaces as an endless cookie-check redirect: the server
+        sets ``AspxAutoDetectCookieSupport`` and ``BNES_AspxAutoDetectCookieSupport``,
+        expects them back on the next hop, aiohttp sends quoted versions, ASP.NET does not
+        recognise the ``AspxAutoDetectCookieSupport`` value, and the server loops on the
+        same cookie-check URL forever.
+
+        The request layer therefore builds the ``Cookie`` header itself from the private
+        store and clears the shared jar for this host after every hop so aiohttp cannot
+        inject a second, quoted copy. Each hop is logged (URL, status, Set-Cookie names,
+        Location, stored cookies) so a lingering cookie problem can be pinpointed quickly.
         """
         headers = {**BROWSER_HEADERS, **kwargs.pop("headers", {})}
         # Strip options meant for aiohttp's own redirect follower; we do that work ourselves.
@@ -498,13 +505,20 @@ class WebCommClient(PortalClient):
         current_url = url
         current_data = data
         max_hops = 30
+        host = urlsplit(url).hostname
+        jar = self._session.cookie_jar
         try:
             for hop in range(max_hops):
+                hop_headers = self._headers_with_cookies(headers)
                 async with self._session.request(
                     current_method, current_url, timeout=REQUEST_TIMEOUT,
-                    headers=headers, data=current_data, cookies=dict(self._portal_cookies),
+                    headers=hop_headers, data=current_data,
                     allow_redirects=False, **kwargs,
                 ) as response:
+                    # Keep aiohttp from carrying its own cookies into the next hop — we
+                    # own the cookie header, so the shared jar must stay empty for this host.
+                    if host and hasattr(jar, "clear_domain"):
+                        jar.clear_domain(host)
                     set_cookies = response.headers.getall("Set-Cookie", [])
                     for raw in set_cookies:
                         self._merge_set_cookie(raw)
@@ -561,6 +575,19 @@ class WebCommClient(PortalClient):
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
         except (aiohttp.ClientError, TimeoutError) as error:
             raise PerdisConnectionError(f"{method} {url} failed: {error!r}") from error
+
+    def _headers_with_cookies(self, headers: dict[str, str]) -> dict[str, str]:
+        """Return `headers` with a ``Cookie`` header built from the private store.
+
+        Cookie values are written verbatim so a raw-Base64 ``BNES_*`` session cookie reaches
+        the server unchanged. ASP.NET's ``AspxAutoDetectCookieSupport`` check, which only
+        accepts the literal value ``1``, fails as soon as any part of the cookie value is
+        quoted or percent-encoded, which is what aiohttp's own ``cookies=`` parameter does.
+        """
+        if not self._portal_cookies:
+            return headers
+        cookie_header = "; ".join(f"{name}={value}" for name, value in self._portal_cookies.items())
+        return {**headers, "Cookie": cookie_header}
 
     def _merge_set_cookie(self, raw: str) -> None:
         """Parse one ``Set-Cookie`` header value into the client-local store.
