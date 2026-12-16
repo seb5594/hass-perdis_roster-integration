@@ -64,6 +64,12 @@ BROWSER_HEADERS = {
     "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
     "Accept-Encoding": "gzip, deflate, br",
     "Upgrade-Insecure-Requests": "1",
+    # Client-hint headers Chrome sends on every top-level navigation. Barracuda signatures
+    # score the absence of the ``sec-ch-ua`` trio as "not a browser", which is enough to
+    # trigger a block even when every other Chrome signal matches.
+    "sec-ch-ua": '"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
 }
 
 # Fingerprints of the Barracuda WAF's default "request blocked" response. The WAF answers with
