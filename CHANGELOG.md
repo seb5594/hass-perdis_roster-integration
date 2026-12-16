@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.16.4
+
+- 🔬 **Log the response body on error.** The WAF-fronted portal keeps refusing the login POST
+  with `404 Not Found` even once the request carries the full set of headers a Chrome form
+  submit sends (`Referer`, `Origin`, `Sec-Fetch-*`). The debug log now includes the first
+  500 characters of any `HTTP ≥ 400` response body, so an ASP.NET error page, a Barracuda
+  block page or a "session lost" message that would otherwise stay hidden shows up at the
+  log and makes the next fix pointable.
+
 ## 2026.12.16.3
 
 - 🛂 **Browser-like `Referer` and `Origin` on the login POST.** The debug log from `.2` showed
